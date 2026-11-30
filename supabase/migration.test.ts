@@ -111,6 +111,22 @@ describe('pickup status trigger', () => {
     expect(await pickup(c)).toBe('Machine Pickup');
   });
 
+  it('labels a "human" answer that lasted under 10 seconds a voicemail', async () => {
+    const quick = await newCall();
+    await pg.query(`update dialer_calls set twilio_status = 'in-progress', answered_at = now(), answered_by = 'human' where id = $1`, [quick]);
+    expect(await pickup(quick)).toBe('Human Pickup');
+    await pg.query(`update dialer_calls set twilio_status = 'completed', duration_s = 7 where id = $1`, [quick]);
+    expect(await pickup(quick)).toBe('Machine Pickup');
+    // Detection arriving after the hang-up gives the same answer.
+    const late = await newCall();
+    await pg.query(`update dialer_calls set twilio_status = 'completed', answered_at = now(), duration_s = 4 where id = $1`, [late]);
+    await pg.query(`update dialer_calls set answered_by = 'human' where id = $1`, [late]);
+    expect(await pickup(late)).toBe('Machine Pickup');
+    const talked = await newCall();
+    await pg.query(`update dialer_calls set twilio_status = 'completed', answered_at = now(), answered_by = 'human', duration_s = 12 where id = $1`, [talked]);
+    expect(await pickup(talked)).toBe('Human Pickup');
+  });
+
   it('maps unanswered outcomes', async () => {
     for (const [status, expected] of [['no-answer', 'Unanswered'], ['canceled', 'Unanswered'], ['busy', 'Busy'], ['failed', 'Failed']]) {
       const id = await newCall();

@@ -2050,3 +2050,25 @@ begin
 end $$;
 revoke execute on function public.dialer_company_coverage(uuid) from public, anon;
 grant execute on function public.dialer_company_coverage(uuid) to authenticated;
+
+-- ── Quick "human" pickups are voicemail ─────────────────────────────────────────────────────────────────────
+-- Twilio's detection calls some voicemail greetings a person. When it says human but the answered call lasted under
+-- 10 seconds, it was a voicemail the rep hung up on: of 20 such calls, reps re-labelled 13 Machine Pickup, 5 more were
+-- voicemail greetings left as Human Pickup, and every one was wrapped up No Answer. Real conversations run longer
+-- (even a wrong number takes 11+ seconds). Labelled Machine Pickup, so the wrap-up suggests No Answer; a rep's
+-- outcome that means they talked to someone still makes it a Human Pickup.
+create or replace function public.dialer_calls_set_pickup() returns trigger
+language plpgsql set search_path = public as $$
+declare
+  p text := dialer_pickup_status_from(new.twilio_status, new.answered_by, new.answered_at is not null);
+begin
+  if p = 'Human Pickup' and new.twilio_status = 'completed' and new.duration_s is not null and new.duration_s < 10 then
+    p := 'Machine Pickup';
+  end if;
+  new.pickup_status = coalesce(p, new.pickup_status);
+  return new;
+end $$;
+drop trigger if exists dialer_calls_pickup on public.dialer_calls;
+create trigger dialer_calls_pickup before insert or update of twilio_status, answered_by, answered_at, duration_s on public.dialer_calls
+  for each row when (new.pickup_source = 'twilio' and new.source = 'dialer' and new.direction = 'outbound')
+  execute function public.dialer_calls_set_pickup();
