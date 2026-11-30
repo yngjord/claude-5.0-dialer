@@ -2072,3 +2072,61 @@ drop trigger if exists dialer_calls_pickup on public.dialer_calls;
 create trigger dialer_calls_pickup before insert or update of twilio_status, answered_by, answered_at, duration_s on public.dialer_calls
   for each row when (new.pickup_source = 'twilio' and new.source = 'dialer' and new.direction = 'outbound')
   execute function public.dialer_calls_set_pickup();
+
+-- ── Re-runs keep the campaign's Clay table ──────────────────────────────────────────────────────────────────
+create or replace function public.dialer_rerun_campaign(p_campaign_id uuid, p_dispositions text[], p_name text, p_status text default 'draft')
+returns table (campaign_id uuid, contacts int)
+language plpgsql security definer set search_path = public as $$
+declare
+  src public.dialer_campaigns;
+  new_id uuid;
+  n int;
+begin
+  if not is_dialer_admin() then
+    raise exception 'Only admins can re-run campaigns' using errcode = '42501';
+  end if;
+  if coalesce(trim(p_name), '') = '' then
+    raise exception 'Give the new campaign a name' using errcode = 'P0001';
+  end if;
+  if p_status not in ('draft', 'active') then
+    raise exception 'A new campaign starts as a draft or active' using errcode = 'P0001';
+  end if;
+  select * into src from dialer_campaigns where id = p_campaign_id;
+  if src.id is null then
+    raise exception 'Campaign not found' using errcode = 'P0002';
+  end if;
+
+  insert into dialer_campaigns (name, client_name, airtable_client_id, caller_number_id, status, created_by)
+  values (trim(p_name), src.client_name, src.airtable_client_id, src.caller_number_id, p_status, auth.uid())
+  returning id into new_id;
+  insert into dialer_campaign_numbers (campaign_id, number_id)
+  select new_id, cn.number_id from dialer_campaign_numbers cn where cn.campaign_id = p_campaign_id;
+
+  -- The team member (only one, even if the original has more from before that rule), plus any admins.
+  insert into dialer_campaign_members (campaign_id, user_id)
+  select new_id, m.user_id from dialer_campaign_members m join profiles p on p.id = m.user_id
+  where m.campaign_id = p_campaign_id
+    and (p.role::text <> 'team'
+         or m.user_id = (select m2.user_id from dialer_campaign_members m2 join profiles p2 on p2.id = m2.user_id
+                         where m2.campaign_id = p_campaign_id and p2.role::text = 'team'
+                         order by coalesce(nullif(trim(p2.display_name), ''), p2.email) limit 1));
+
+  insert into dialer_contacts (campaign_id, full_name, first_name, company, title, email, phone_e164, phone_raw, linkedin, website, company_linkedin, employee_count, custom, source)
+  select new_id, c.full_name, c.first_name, c.company, c.title, c.email, c.phone_e164, c.phone_raw, c.linkedin, c.website, c.company_linkedin, c.employee_count, c.custom, c.source
+  from dialer_contacts c
+  where c.campaign_id = p_campaign_id
+    and ((c.status in ('done', 'bad_number') and c.last_disposition = any(p_dispositions))
+         or (c.status = 'skipped' and 'Skipped' = any(p_dispositions)))
+    and not exists (select 1 from dialer_contacts d where d.phone_e164 = c.phone_e164 and d.status = 'do_not_call')
+  order by c.created_at;
+  get diagnostics n = row_count;
+
+  -- The Clay table the leads came from goes with them. Its match count is scaled to the new campaign until the
+  -- table is checked again (the page does that straight after a re-run).
+  insert into dialer_campaign_clay (campaign_id, table_id, table_url, checked_at, checked_by, rows_read, table_complete, contacts_total, contacts_matched, columns)
+  select new_id, cc.table_id, cc.table_url, cc.checked_at, cc.checked_by, cc.rows_read, cc.table_complete, n,
+         case when cc.contacts_total > 0 then least(n, round(n::numeric * cc.contacts_matched / cc.contacts_total)::int) else 0 end, cc.columns
+  from dialer_campaign_clay cc where cc.campaign_id = p_campaign_id;
+
+  return query select new_id, n;
+end $$;

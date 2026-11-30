@@ -325,8 +325,14 @@ describe('re-run by disposition', () => {
     expect(await as(TEAM1, () => rows('select * from dialer_rerun_counts($1)', [CAMPAIGN]))).toEqual([]);
     await expect(as(TEAM1, () => pg.query('select * from dialer_rerun_campaign($1, $2, $3, $4)', [CAMPAIGN, ['No Answer'], 'Again', 'active']))).rejects.toThrow(/Only admins/);
 
+    await pg.exec(`insert into dialer_campaign_clay (campaign_id, table_id, table_url, contacts_total, contacts_matched, columns)
+      values ('${CAMPAIGN}', 't_abc', 'https://app.clay.com/workspaces/1/tables/t_abc', 10, 8, '["LinkedIn Profile"]')
+      on conflict (campaign_id) do update set table_id = excluded.table_id, table_url = excluded.table_url, contacts_total = 10, contacts_matched = 8`);
     const [made] = await as(ADMIN, () => rows<{ campaign_id: string; contacts: number }>('select * from dialer_rerun_campaign($1, $2, $3, $4)', [CAMPAIGN, ['No Answer'], ' Kintell re-run ', 'active']));
     expect(made.contacts).toBe(2);
+    // The Clay table comes along, its match count scaled to the new campaign until it's checked again.
+    const [clay] = await rows('select table_id, table_url, contacts_total, contacts_matched from dialer_campaign_clay where campaign_id = $1', [made.campaign_id]);
+    expect(clay).toEqual({ table_id: 't_abc', table_url: 'https://app.clay.com/workspaces/1/tables/t_abc', contacts_total: 2, contacts_matched: 2 });
     const [camp] = await rows<{ name: string; client_name: string; status: string }>('select name, client_name, status from dialer_campaigns where id = $1', [made.campaign_id]);
     expect(camp).toEqual({ name: 'Kintell re-run', client_name: 'Kintell', status: 'active' });
     const copied = await rows<{ full_name: string; status: string; attempts: number; custom: unknown }>('select full_name, status, attempts, custom from dialer_contacts where campaign_id = $1 order by full_name', [made.campaign_id]);

@@ -11,7 +11,7 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { Spinner } from '../../components/ui/Spinner';
 import { ErrorState, LoadingRows } from '../../components/ui/States';
-import { api, must, useLoad } from '../../lib/api';
+import { api, apiQuiet, must, useLoad } from '../../lib/api';
 import { removeAvatar, uploadAvatar } from '../../lib/avatars';
 import { formatDate } from '../../lib/format';
 import { setTeamMember, type CampaignRow } from '../../lib/campaigns';
@@ -380,6 +380,16 @@ export function DeleteCampaignModal({ campaign, onCancel, onDeleted }: { campaig
  * as fresh contacts, with the same client, caller number and team. The original campaign is left as it is.
  * Do Not Call numbers are never copied.
  */
+/** Re-checks a campaign's Clay table (copied over by a re-run): exact match count, and fills company details. Best effort. */
+async function recheckClay(campaignId: string) {
+  try {
+    const { data } = await supabase.from('dialer_campaign_clay').select('table_url').eq('campaign_id', campaignId).maybeSingle();
+    if (data?.table_url) await apiQuiet('admin/ai-insights/clay', { method: 'POST', body: JSON.stringify({ campaignId, url: data.table_url }) });
+  } catch {
+    // The copied link stays; the admin can check it again from the campaign page.
+  }
+}
+
 export function RerunModal({ campaign, onClose, onCreated }: { campaign: Campaign; onClose: () => void; onCreated: () => void }) {
   const counts = useLoad(async () => must(await supabase.rpc('dialer_rerun_counts', { p_campaign_id: campaign.id })) as { disposition: string; contacts: number }[], [campaign.id]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(['No Answer']));
@@ -401,6 +411,8 @@ export function RerunModal({ campaign, onClose, onCreated }: { campaign: Campaig
       }[];
       setMade({ ...row, status });
       onCreated();
+      // The Clay table came across with the leads: check it against the new campaign for an exact match count.
+      void recheckClay(row.campaign_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the campaign.');
     } finally {
