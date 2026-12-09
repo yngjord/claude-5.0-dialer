@@ -2130,3 +2130,20 @@ begin
 
   return query select new_id, n;
 end $$;
+
+-- ── Skip to the back of the queue (9 Dec 2026) ──────────────────────────────────────────────────────────────
+-- The dialer's Skip offers two choices: skip for good (dialer_release_contact with p_skip, as before: out of the queue
+-- unless an admin puts it back) or "back of the queue" for a contact who can't be called right now (an NZ number after
+-- hours, say). That one stays new and is dated now, so it comes up after everyone already waiting (the queue is ordered
+-- by coalesce(next_attempt_at, created_at)). Callbacks keep their own behaviour.
+create or replace function public.dialer_requeue_contact(p_contact_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update dialer_contacts c
+  set locked_by = null,
+      locked_at = null,
+      next_attempt_at = now()
+  where c.id = p_contact_id and c.locked_by = auth.uid() and c.status in ('new', 'callback');
+end $$;
+revoke execute on function public.dialer_requeue_contact(uuid) from public, anon;
+grant execute on function public.dialer_requeue_contact(uuid) to authenticated, service_role;

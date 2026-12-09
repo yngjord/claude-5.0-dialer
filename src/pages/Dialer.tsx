@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, FileText, LogOut, Pause, Pencil, Phone, PhoneOutgoing, SkipForward, Square } from 'lucide-react';
+import { AlertTriangle, Ban, CheckCircle2, ChevronDown, FileText, LogOut, Pause, Pencil, Phone, PhoneOutgoing, SkipForward, Square, Undo2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CONNECTED_PICKUP_STATUS, LEAD_DISPOSITIONS, type Disposition } from '../../shared/constants';
@@ -199,9 +199,14 @@ export default function Dialer() {
     }
   };
 
-  const skip = async () => {
-    // Out of the queue as skipped (a callback just goes back in): it counts towards the campaign's progress.
-    if (contact) await supabase.rpc('dialer_release_contact', { p_contact_id: contact.id, p_skip: true });
+  // 'remove': out of the queue as skipped (a callback just goes back in); it counts towards the campaign's progress and
+  // only an admin can put it back. 'later': stays in the queue, after everyone already waiting (e.g. too late in NZ).
+  const skip = async (mode: 'remove' | 'later' = 'remove') => {
+    setCountdown(null);
+    if (contact) {
+      if (mode === 'later') await supabase.rpc('dialer_requeue_contact', { p_contact_id: contact.id });
+      else await supabase.rpc('dialer_release_contact', { p_contact_id: contact.id, p_skip: true });
+    }
     progress.reload({ quiet: true });
     await claimNext();
   };
@@ -453,7 +458,7 @@ export default function Dialer() {
                               variant="outline"
                               onClick={async () => {
                                 clear();
-                                await skip();
+                                await skip('remove');
                               }}
                             >
                               Skip contact
@@ -473,9 +478,14 @@ export default function Dialer() {
                         <Button size="md" onClick={callNow} disabled={!!active}>
                           <Phone size={18} /> Call {formatPhone(shown.phone_e164)}
                         </Button>
-                        <Button size="md" variant="outline" onClick={skip}>
-                          <SkipForward size={18} /> Skip
-                        </Button>
+                        {shown.status === 'callback' ? (
+                          // A callback goes back in either way, so there's nothing to choose.
+                          <Button size="md" variant="outline" onClick={() => skip('later')}>
+                            <SkipForward size={18} /> Skip
+                          </Button>
+                        ) : (
+                          <SkipMenu onOpen={() => setCountdown(null)} onSkip={skip} />
+                        )}
                       </div>
                       <button onClick={stop} className="inline-flex items-center gap-1.5 text-sm text-ink-muted hover:text-ink">
                         {countdown != null ? <Pause size={14} /> : <Square size={14} />} Stop dialing
@@ -544,6 +554,78 @@ function FocusLayout({
         </div>
       </header>
       <main className="mx-auto max-w-[1400px] px-4 pb-16 pt-6 sm:px-6 lg:px-10">{children}</main>
+    </div>
+  );
+}
+
+/** The dialer's Skip button: opens two choices, skip for good or come back to them at the end of the queue. */
+function SkipMenu({ onOpen, onSkip }: { onOpen: () => void; onSkip: (mode: 'remove' | 'later') => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const choose = (mode: 'remove' | 'later') => {
+    setOpen(false);
+    onSkip(mode);
+  };
+
+  const options = [
+    { mode: 'later' as const, icon: <Undo2 size={17} />, title: 'Back of the queue', detail: 'Come back to them after everyone else' },
+    { mode: 'remove' as const, icon: <Ban size={17} />, title: 'Skip for good', detail: 'Out of this campaign unless an admin adds them back' },
+  ];
+
+  return (
+    <div ref={ref} className="relative">
+      <Button
+        size="md"
+        variant="outline"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={open ? 'border-brand text-brand' : ''}
+        onClick={() => {
+          if (!open) onOpen();
+          setOpen(!open);
+        }}
+      >
+        <SkipForward size={18} /> Skip <ChevronDown size={16} className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+      </Button>
+      {open && (
+        // The outer layer centres the menu under the button; the inner one animates (both use transform).
+        <div className="absolute left-1/2 top-full z-20 mt-2 w-72 -translate-x-1/2">
+          <div role="menu" className="origin-top animate-pop rounded-2xl border border-line bg-white p-1.5 text-left shadow-card">
+            {options.map((o) => (
+              <button
+                key={o.mode}
+                role="menuitem"
+                autoFocus={o.mode === 'later'}
+                onClick={() => choose(o.mode)}
+                className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-brand/[0.06] focus:bg-brand/[0.06] focus:outline-none"
+              >
+                <span className="mt-0.5 text-ink-muted">{o.icon}</span>
+                <span>
+                  <span className="block text-[15px] font-medium text-ink">{o.title}</span>
+                  <span className="block text-[13px] leading-snug text-ink-muted">{o.detail}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

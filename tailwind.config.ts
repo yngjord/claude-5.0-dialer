@@ -32,6 +32,7 @@ export default {
         shimmer: { from: { backgroundPosition: '200% 0' }, to: { backgroundPosition: '-200% 0' } },
         draw: { from: { strokeDasharray: '1', strokeDashoffset: '1' }, to: { strokeDasharray: '1', strokeDashoffset: '0' } },
         'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },
+        pop: { from: { opacity: '0', transform: 'translateY(-4px) scale(0.97)' }, to: { opacity: '1', transform: 'none' } },
       },
       animation: {
         appear: 'appear 0.9s cubic-bezier(0.22, 1, 0.36, 1) both',
@@ -39,6 +40,7 @@ export default {
         shimmer: 'shimmer 1.6s linear infinite',
         draw: 'draw 0.9s cubic-bezier(0.22, 1, 0.36, 1) both',
         'fade-in': 'fade-in 0.5s ease-out both',
+        pop: 'pop 0.18s cubic-bezier(0.22, 1, 0.36, 1) both',
       },
     },
   },

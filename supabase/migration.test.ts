@@ -216,6 +216,31 @@ describe('claim_next_contact', () => {
       pg.exec(`update dialer_contacts set locked_by = null, locked_at = null, next_attempt_at = null, status = 'new', skipped_at = null, skipped_by = null where status = 'skipped'`),
     );
   });
+
+  it('back of the queue keeps the contact new and brings it up after everyone already waiting', async () => {
+    const waiting = (await rows<{ n: number }>(`select count(*)::int as n from dialer_contacts where campaign_id = $1 and status = 'new'`, [CAMPAIGN]))[0].n;
+    const [c] = await as(TEAM1, () => rows<{ id: string }>('select id from dialer_claim_next_contact($1)', [CAMPAIGN]));
+    // Only the rep holding the contact can requeue it.
+    await as(TEAM2, () => pg.query('select dialer_requeue_contact($1)', [c.id]));
+    expect((await rows<{ locked_by: string | null }>('select locked_by from dialer_contacts where id = $1', [c.id]))[0].locked_by).toBe(TEAM1);
+    await as(TEAM1, () => pg.query('select dialer_requeue_contact($1)', [c.id]));
+    const [after] = await rows<{ locked_by: string | null; status: string; skipped_at: string | null }>(
+      'select locked_by, status, skipped_at from dialer_contacts where id = $1',
+      [c.id],
+    );
+    expect(after).toMatchObject({ locked_by: null, status: 'new', skipped_at: null });
+    // Claiming one at a time (each handed to someone else to hold), the requeued contact comes last.
+    const order: string[] = [];
+    for (let i = 0; i < waiting; i++) {
+      const [n] = await as(TEAM1, () => rows<{ id: string }>('select id from dialer_claim_next_contact($1)', [CAMPAIGN]));
+      if (!n) break;
+      order.push(n.id);
+      await as(null, () => pg.query(`update dialer_contacts set locked_by = $1, locked_at = now() where id = $2`, [ADMIN, n.id]));
+    }
+    expect(order).toHaveLength(waiting);
+    expect(order.at(-1)).toBe(c.id);
+    await as(null, () => pg.exec(`update dialer_contacts set locked_by = null, locked_at = null, next_attempt_at = null where campaign_id = '${CAMPAIGN}'`));
+  });
 });
 
 describe('server call steps', () => {
